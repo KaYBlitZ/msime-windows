@@ -199,7 +199,8 @@ std::string LoadRuntimeLocked()
     // 锁住 runtime 及其在数据目录内的父目录，拒绝符号链接/目录联接：
     // 只锁文件句柄挡不住在校验和 LoadLibraryExW 之间切换目录联接。
     std::vector<HandleGuard> dir_locks;
-    const fs::path guarded_dirs[] = {directory.parent_path().parent_path(), directory.parent_path(), directory};
+    const fs::path models_dir = directory.parent_path().parent_path();
+    const fs::path guarded_dirs[] = {models_dir.parent_path(), models_dir, directory.parent_path(), directory};
     for (const fs::path &dir : guarded_dirs)
     {
         HandleGuard handle(CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,

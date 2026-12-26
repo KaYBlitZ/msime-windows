@@ -254,8 +254,9 @@ std::string VerifyAndLaunchInstaller(const std::filesystem::path &path, const st
     HANDLE file = INVALID_HANDLE_VALUE;
     if (!update_download::OpenVerifiedInstaller(path, expected_digest, file))
         return "err\n安装包在打开前核对失败，请重试";
+    const bool verify_sig = require_signature || update_download::CurrentExecutableRequiresSignature();
     const update_download::SignatureCheck signature =
-        require_signature ? update_download::VerifyAuthenticode(path) : update_download::SignatureCheck::Valid;
+        verify_sig ? update_download::VerifyAuthenticode(path, file) : update_download::SignatureCheck::Valid;
     if (signature == update_download::SignatureCheck::Invalid)
     {
         CloseHandle(file);
@@ -275,8 +276,9 @@ std::string VerifyAndLaunchInstaller(const std::filesystem::path &path, const st
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
     info.lpVerb = L"open";
     info.lpFile = path.c_str();
-    const std::filesystem::path working_directory = path.parent_path();
-    info.lpDirectory = working_directory.c_str();
+    wchar_t system_dir[MAX_PATH]{};
+    const UINT system_dir_len = GetSystemDirectoryW(system_dir, MAX_PATH);
+    info.lpDirectory = (system_dir_len > 0 && system_dir_len < MAX_PATH) ? system_dir : nullptr;
     info.nShow = SW_SHOWNORMAL;
     const bool opened = ShellExecuteExW(&info) != FALSE;
     const DWORD launch_error = opened ? ERROR_SUCCESS : GetLastError();

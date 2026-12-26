@@ -250,7 +250,8 @@ std::wstring GetProcessUserSidString()
     return sid;
 }
 
-HANDLE CreateNamedPipeInstance(const wchar_t *pipe_name, DWORD out_buffer_size, DWORD in_buffer_size)
+HANDLE CreateNamedPipeInstance(const wchar_t *pipe_name, DWORD out_buffer_size, DWORD in_buffer_size,
+                               DWORD max_instances = PIPE_UNLIMITED_INSTANCES)
 {
     // Names this process has already published. Only the very first instance of a name may carry
     // FILE_FLAG_FIRST_PIPE_INSTANCE, which is what turns a name some other process got to first into a loud
@@ -281,7 +282,7 @@ HANDLE CreateNamedPipeInstance(const wchar_t *pipe_name, DWORD out_buffer_size, 
 
     HANDLE pipe = CreateNamedPipe(pipe_name, PIPE_ACCESS_DUPLEX | (owns_name ? 0u : FILE_FLAG_FIRST_PIPE_INSTANCE),
                                   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                  PIPE_UNLIMITED_INSTANCES, out_buffer_size, in_buffer_size, 0, &sa);
+                                  max_instances, out_buffer_size, in_buffer_size, 0, &sa);
 
     if (pipe != INVALID_HANDLE_VALUE && !owns_name)
     {
@@ -428,13 +429,14 @@ HANDLE CreateMainNamedPipeInstance()
 HANDLE CreateAuxNamedPipeInstance()
 {
     const std::wstring pipe_name = FanyImeIpc::BuildSessionPipeName(FANY_IME_AUX_NAMED_PIPE);
-    return CreateNamedPipeInstance(pipe_name.c_str(), 128, 128);
+    return CreateNamedPipeInstance(pipe_name.c_str(), 128, 128, 1);
 }
 
 HANDLE CreateTsfDiagnosticNamedPipeInstance()
 {
     const std::wstring pipe_name = FanyImeIpc::BuildSessionPipeName(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE);
-    return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_TSF_DIAGNOSTIC_MAX_FRAME_BYTES));
+    return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_TSF_DIAGNOSTIC_MAX_FRAME_BYTES),
+                                   1);
 }
 
 HANDLE CreateStatsNamedPipeInstance()
@@ -442,13 +444,13 @@ HANDLE CreateStatsNamedPipeInstance()
     // The name carries the session id, so fast user switching and RDP sessions
     // get separate listeners instead of racing for one machine-global name.
     const std::wstring pipe_name = MsimeStats::BuildStatsPipeName(MsimeStats::CurrentStatsSessionId());
-    return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_STATS_MAX_FRAME_BYTES));
+    return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_STATS_MAX_FRAME_BYTES), 1);
 }
 
 HANDLE CreateVoiceControlNamedPipeInstance()
 {
     const std::wstring pipe_name = FanyImeIpc::BuildSessionPipeName(FANY_IME_VOICE_CONTROL_NAMED_PIPE);
-    return CreateNamedPipeInstance(pipe_name.c_str(), 512, 512);
+    return CreateNamedPipeInstance(pipe_name.c_str(), 512, 512, 1);
 }
 
 HANDLE CreateToTsfNamedPipeInstance()

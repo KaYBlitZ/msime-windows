@@ -1123,6 +1123,15 @@ begin
       ewWaitUntilTerminated,
       ResultCode
     );
+  if OwnsDataDirExclusively(AppDataPath) then
+    Exec(
+      ExpandConstant('{sys}\icacls.exe'),
+      '"' + AppDataPath + '" /remove:g *S-1-5-32-545 /T /C /Q /L',
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    );
   Exec(
     ExpandConstant('{sys}\icacls.exe'),
     '"' + AppDataPath + '" /setintegritylevel (OI)(CI)M /T /C /Q /L',
@@ -1251,6 +1260,8 @@ procedure DeleteDiagnosticLogs(const Directory: String);
 var
   FindRec: TFindRec;
 begin
+  if IsReparsePoint(Directory) then
+    exit;
   DeleteFile(AddBackslash(Directory) + '水杉IME诊断日志.log');
   DeleteFile(AddBackslash(Directory) + '水杉IME诊断日志.log.1');
   if FindFirst(AddBackslash(Directory) + '水杉IME诊断日志-*', FindRec) then
@@ -1271,6 +1282,11 @@ end;
   skins 里分不清哪些是外部皮肤、哪些是别人的东西，宁可留下。}
 procedure DeleteKnownAppDataDir(const ItemPath, FileName: String);
 begin
+  if IsReparsePoint(ItemPath) then
+  begin
+    RemoveDir(ItemPath);
+    exit;
+  end;
   if CompareText(FileName, 'skins') = 0 then
   begin
     { 只删空目录。}
@@ -1340,7 +1356,7 @@ var
   FindRec: TFindRec;
   ItemPath: String;
 begin
-  if (Directory = '') or (not DirExists(Directory)) then
+  if (Directory = '') or (not DirExists(Directory)) or IsReparsePoint(Directory) then
     exit;
   Exclusive := OwnsDataDirExclusively(Directory);
   if (not Exclusive) and (not DataDirHasMarker(Directory)) then

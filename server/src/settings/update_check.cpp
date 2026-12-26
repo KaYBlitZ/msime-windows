@@ -434,7 +434,7 @@ void CheckOnce()
         done();
         return;
     }
-    if (candidate.signed_installer)
+    if (candidate.signed_installer || native_settings::update_download::CurrentExecutableRequiresSignature())
     {
         using native_settings::update_download::SignatureCheck;
         const SignatureCheck signature = native_settings::update_download::VerifyAuthenticode(existing);

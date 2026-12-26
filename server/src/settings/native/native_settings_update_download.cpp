@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
 #include <winhttp.h>
 #include <wintrust.h>
 #include <softpub.h>
@@ -650,11 +651,41 @@ void HoldInstallerUntilExit(HANDLE file, HANDLE process)
     }
 }
 
-SignatureCheck VerifyAuthenticode(const std::filesystem::path &path)
+namespace
 {
+std::wstring ExtractSignerSubject(HANDLE state_data)
+{
+    CRYPT_PROVIDER_DATA *prov_data = WTHelperProvDataFromStateData(state_data);
+    if (!prov_data)
+        return {};
+    CRYPT_PROVIDER_SGNR *signer = WTHelperGetProvSignerFromChain(prov_data, 0, FALSE, 0);
+    if (!signer)
+        return {};
+    CRYPT_PROVIDER_CERT *cert = WTHelperGetProvCertFromChain(signer, 0);
+    if (!cert || !cert->pCert || !cert->pCert->pCertInfo)
+        return {};
+    const DWORD chars =
+        CertNameToStrW(X509_ASN_ENCODING, &cert->pCert->pCertInfo->Subject, CERT_X500_NAME_STR, nullptr, 0);
+    if (chars <= 1)
+        return {};
+    std::wstring subject(chars, L'\0');
+    const DWORD written = CertNameToStrW(X509_ASN_ENCODING, &cert->pCert->pCertInfo->Subject, CERT_X500_NAME_STR,
+                                         subject.data(), chars);
+    if (written <= 1)
+        return {};
+    subject.resize(written - 1);
+    return subject;
+}
+
+SignatureCheck VerifyAuthenticodeAndExtractSubject(const std::filesystem::path &path, HANDLE locked_file,
+                                                   std::wstring &signer_subject)
+{
+    signer_subject.clear();
     WINTRUST_FILE_INFO file_info{};
     file_info.cbStruct = sizeof(file_info);
     file_info.pcwszFilePath = path.c_str();
+    if (locked_file != INVALID_HANDLE_VALUE && locked_file != nullptr)
+        file_info.hFile = locked_file;
     WINTRUST_DATA data{};
     data.cbStruct = sizeof(data);
     data.dwUIChoice = WTD_UI_NONE;
@@ -669,6 +700,8 @@ SignatureCheck VerifyAuthenticode(const std::filesystem::path &path)
     data.dwStateAction = WTD_STATEACTION_VERIFY;
     GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     const LONG status = WinVerifyTrust(nullptr, &action, &data);
+    if (status == ERROR_SUCCESS)
+        signer_subject = ExtractSignerSubject(data.hWVTStateData);
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(nullptr, &action, &data);
     if (status == ERROR_SUCCESS)
@@ -686,6 +719,44 @@ SignatureCheck VerifyAuthenticode(const std::filesystem::path &path)
     default:
         return SignatureCheck::Unverifiable;
     }
+}
+
+const std::wstring &CurrentExecutableSignerSubject()
+{
+    static const std::wstring subject = []() -> std::wstring {
+        std::wstring module_path(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(nullptr, module_path.data(), static_cast<DWORD>(module_path.size()));
+        if (length == 0 || length >= module_path.size())
+            return {};
+        module_path.resize(length);
+        std::wstring detected;
+        if (VerifyAuthenticodeAndExtractSubject(std::filesystem::path(module_path), INVALID_HANDLE_VALUE, detected) !=
+            SignatureCheck::Valid)
+            return {};
+        return detected;
+    }();
+    return subject;
+}
+} // namespace
+
+bool CurrentExecutableRequiresSignature()
+{
+    return !CurrentExecutableSignerSubject().empty();
+}
+
+SignatureCheck VerifyAuthenticode(const std::filesystem::path &path, HANDLE locked_file)
+{
+    std::wstring installer_subject;
+    const SignatureCheck check = VerifyAuthenticodeAndExtractSubject(path, locked_file, installer_subject);
+    if (check != SignatureCheck::Valid)
+        return check;
+    const std::wstring &expected_subject = CurrentExecutableSignerSubject();
+    if (!expected_subject.empty() &&
+        (installer_subject.empty() || _wcsicmp(installer_subject.c_str(), expected_subject.c_str()) != 0))
+    {
+        return SignatureCheck::Invalid;
+    }
+    return SignatureCheck::Valid;
 }
 
 Result Download(const Request &request)

@@ -1198,7 +1198,8 @@ void AuxPipeEventListenerLoopThread()
                 int top = 0;
                 int right = 0;
                 int bottom = 0;
-                if (swscanf_s(message.c_str(), L"LangbarRightClick|%d|%d|%d|%d", &left, &top, &right, &bottom) == 4)
+                if (swscanf_s(message.c_str(), L"LangbarRightClick|%d|%d|%d|%d", &left, &top, &right, &bottom) == 4 &&
+                    IsAuthorizedControlPipeClient(listeningPipe, false))
                 {
                     FanyImeNamedpipeData pipeData = {};
                     pipeData.event_type = FanyImePipeEventType::LangbarRightClick;
