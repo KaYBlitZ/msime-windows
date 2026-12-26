@@ -237,8 +237,7 @@ const
   VCRuntimeDirectUrl = 'https://aka.ms/vc14/vc_redist.x64.exe';
   { 见 VCRuntimeInstalledInView 上方的说明。}
   VCRuntimeMinMinor = 40;
-  FILE_ATTRIBUTE_REPARSE_POINT = $0400;
-  INVALID_FILE_ATTRIBUTES = $FFFFFFFF;
+  MsimeInvalidFileAttributes = $FFFFFFFF;
 
 var
   VersionDirName: String;
@@ -265,7 +264,7 @@ begin
   end;
   Attrs := GetFileAttributesW(Path);
   Result :=
-    (Attrs <> INVALID_FILE_ATTRIBUTES) and
+    (Attrs <> MsimeInvalidFileAttributes) and
     ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
 end;
 

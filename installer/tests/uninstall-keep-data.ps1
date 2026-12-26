@@ -91,8 +91,7 @@ $constantsText = @(
     "  DataDirMarkerName = '$markerName';"
     "  DataDirExclusiveTag = '$exclusiveTag';"
     "  DataDirSubfolderName = '$subfolderName';"
-    '  FILE_ATTRIBUTE_REPARSE_POINT = $0400;'
-    '  INVALID_FILE_ATTRIBUTES = $FFFFFFFF;'
+    '  MsimeInvalidFileAttributes = $FFFFFFFF;'
 ) -join "`r`n"
 
 $probeTemplate = @'
