@@ -669,8 +669,8 @@ std::wstring ExtractSignerSubject(HANDLE state_data)
     if (chars <= 1)
         return {};
     std::wstring subject(chars, L'\0');
-    const DWORD written = CertNameToStrW(X509_ASN_ENCODING, &cert->pCert->pCertInfo->Subject, CERT_X500_NAME_STR,
-                                         subject.data(), chars);
+    const DWORD written =
+        CertNameToStrW(X509_ASN_ENCODING, &cert->pCert->pCertInfo->Subject, CERT_X500_NAME_STR, subject.data(), chars);
     if (written <= 1)
         return {};
     subject.resize(written - 1);
