@@ -37,6 +37,18 @@ inline std::wstring BuildPipeSecurityDescriptorSddl(const std::wstring &owner_si
 
     return L"S:(ML;;NW;;;LW)D:(A;;FA;;;SY)(A;;FA;;;" + owner_sid + L")(A;;0x12019b;;;AC)";
 }
+
+inline DWORD CurrentPipeSessionId()
+{
+    DWORD session_id = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session_id);
+    return session_id;
+}
+
+inline std::wstring BuildSessionPipeName(const wchar_t *base_name)
+{
+    return FanyImeBuildSessionPipeName(base_name, static_cast<uint32_t>(CurrentPipeSessionId()));
+}
 } // namespace FanyImeIpc
 
 inline constexpr DWORD FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY = 64;

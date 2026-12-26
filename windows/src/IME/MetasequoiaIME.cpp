@@ -65,11 +65,61 @@ std::wstring ReadServerPath()
     return path;
 }
 
+bool IsCurrentProcessElevated()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        return false;
+    }
+    bool elevated = false;
+    TOKEN_ELEVATION elevation = {};
+    DWORD size = sizeof(elevation);
+    if (GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) &&
+        elevation.TokenIsElevated != 0)
+    {
+        elevated = true;
+    }
+    if (!elevated)
+    {
+        DWORD labelSize = 0;
+        GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &labelSize);
+        if (labelSize != 0)
+        {
+            std::vector<BYTE> buffer(labelSize);
+            if (GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), labelSize, &labelSize))
+            {
+                PSID labelSid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buffer.data())->Label.Sid;
+                const PUCHAR count = labelSid ? GetSidSubAuthorityCount(labelSid) : nullptr;
+                if (count && *count > 0 &&
+                    *GetSidSubAuthority(labelSid, static_cast<DWORD>(*count - 1)) >= SECURITY_MANDATORY_HIGH_RID)
+                {
+                    elevated = true;
+                }
+            }
+        }
+    }
+    CloseHandle(token);
+    return elevated;
+}
+
 bool LaunchServerIfNeeded()
 {
     if (IsServerAlreadyRunning())
     {
         return true;
+    }
+    // Never spawn MetasequoiaImeServer.exe (asInvoker) from an elevated host
+    // process: it would inherit an Administrator token and pass it on to child
+    // UI processes. The non-elevated Watchdog task and standard desktop hosts
+    // own Server lifecycle.
+    if (IsCurrentProcessElevated())
+    {
+        if (Global::TsfDiagnosticLogEnabled.load(std::memory_order_relaxed))
+        {
+            QueueTsfDiagnosticLog(L"[msime]: Skipping Server launch from an elevated host process.");
+        }
+        return false;
     }
 
     HANDLE launchMutex = CreateMutexW(nullptr, TRUE, SERVER_LAUNCH_MUTEX_NAME);
@@ -1143,7 +1193,7 @@ void CMetasequoiaIME::_CloseIpcWakeEvents()
 //----------------------------------------------------------------------------
 void CMetasequoiaIME::_WakeServerIfNeeded()
 {
-    if (_IsSecureMode() || _IsComLess() || IsServerAlreadyRunning())
+    if (_IsSecureMode() || _IsComLess() || IsCurrentProcessElevated() || IsServerAlreadyRunning())
         return;
     if (!RequestServerLaunch())
         return;
@@ -1179,7 +1229,7 @@ void CMetasequoiaIME::_NoteKeyEventIpcFailure()
         // the ordinary reconnect timer. Do not disturb that schedule.
         return;
     }
-    if (_IsSecureMode() || _IsComLess() || !RequestServerLaunch())
+    if (_IsSecureMode() || _IsComLess() || IsCurrentProcessElevated() || !RequestServerLaunch())
     {
         return;
     }

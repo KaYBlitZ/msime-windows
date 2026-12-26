@@ -217,7 +217,7 @@ Attempt FetchOnce(const std::string &url, const std::filesystem::path &target, C
     if (request)
     {
         // GitHub 的 release 资产会 302 到 CDN，镜像也会跳转，显式放开重定向。
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
         if (resume_from > 0)
         {

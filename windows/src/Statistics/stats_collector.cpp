@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 #include <string>
+#include <vector>
 
 // from DllMain.cpp; see Globals.h.
 HMODULE PinThisModuleForCallback();
@@ -42,6 +43,84 @@ std::wstring BuildStatsPipeName()
     return std::wstring(FANY_IME_STATS_PIPE_NAME_PREFIX) + std::to_wstring(CurrentSessionId());
 }
 
+bool VerifyStatsPipeServerIdentity(HANDLE pipe)
+{
+    ULONG serverPid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &serverPid) || serverPid == 0)
+    {
+        return false;
+    }
+
+    HANDLE serverProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, serverPid);
+    if (!serverProcess)
+    {
+        if (GetLastError() != ERROR_ACCESS_DENIED)
+        {
+            return false;
+        }
+        HANDLE selfToken = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &selfToken))
+        {
+            return false;
+        }
+        DWORD isAppContainer = 0;
+        DWORD size = sizeof(isAppContainer);
+        const bool allowed =
+            GetTokenInformation(selfToken, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer), &size) !=
+                FALSE &&
+            isAppContainer != 0;
+        CloseHandle(selfToken);
+        return allowed;
+    }
+
+    bool verified = false;
+    HANDLE serverToken = nullptr;
+    HANDLE selfToken = nullptr;
+    if (OpenProcessToken(serverProcess, TOKEN_QUERY, &serverToken) &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &selfToken))
+    {
+        DWORD serverUserSize = 0;
+        DWORD selfUserSize = 0;
+        GetTokenInformation(serverToken, TokenUser, nullptr, 0, &serverUserSize);
+        GetTokenInformation(selfToken, TokenUser, nullptr, 0, &selfUserSize);
+        std::vector<BYTE> serverUser(serverUserSize);
+        std::vector<BYTE> selfUser(selfUserSize);
+        DWORD isAppContainer = 1;
+        DWORD isAppContainerSize = sizeof(isAppContainer);
+        DWORD labelSize = 0;
+        GetTokenInformation(serverToken, TokenIntegrityLevel, nullptr, 0, &labelSize);
+        std::vector<BYTE> labelBuf(labelSize);
+        if (serverUserSize != 0 && selfUserSize != 0 && labelSize != 0 &&
+            GetTokenInformation(serverToken, TokenUser, serverUser.data(), serverUserSize, &serverUserSize) &&
+            GetTokenInformation(selfToken, TokenUser, selfUser.data(), selfUserSize, &selfUserSize) &&
+            EqualSid(reinterpret_cast<TOKEN_USER *>(serverUser.data())->User.Sid,
+                     reinterpret_cast<TOKEN_USER *>(selfUser.data())->User.Sid) &&
+            GetTokenInformation(serverToken, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer),
+                                &isAppContainerSize) &&
+            isAppContainer == 0 &&
+            GetTokenInformation(serverToken, TokenIntegrityLevel, labelBuf.data(), labelSize, &labelSize))
+        {
+            PSID labelSid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(labelBuf.data())->Label.Sid;
+            const PUCHAR count = labelSid ? GetSidSubAuthorityCount(labelSid) : nullptr;
+            if (count && *count > 0 &&
+                *GetSidSubAuthority(labelSid, static_cast<DWORD>(*count - 1)) >= SECURITY_MANDATORY_MEDIUM_RID)
+            {
+                verified = true;
+            }
+        }
+    }
+    if (selfToken)
+    {
+        CloseHandle(selfToken);
+    }
+    if (serverToken)
+    {
+        CloseHandle(serverToken);
+    }
+    CloseHandle(serverProcess);
+    return verified;
+}
+
 bool SendStatsBatch(const FanyImeStatsBatchHeader &header, const FanyImeStatsEvent *events, size_t eventCount)
 {
     const std::wstring pipeName = BuildStatsPipeName();
@@ -78,6 +157,11 @@ bool SendStatsBatch(const FanyImeStatsBatchHeader &header, const FanyImeStatsEve
         // The Server is not listening (or it just went away). Statistics are not
         // critical data: drop the batch instead of retrying or buffering on
         // disk. The caller adds the loss to dropped_count.
+        return false;
+    }
+    if (!VerifyStatsPipeServerIdentity(pipe))
+    {
+        CloseHandle(pipe);
         return false;
     }
 

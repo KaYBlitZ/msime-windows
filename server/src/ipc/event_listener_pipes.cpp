@@ -21,6 +21,8 @@
 #include "statistics/stats_pipe.h"
 #include "voice-input/voice_input_service.h"
 #include <cwchar>
+#include <filesystem>
+#include <vector>
 
 using namespace event_listener_detail;
 
@@ -280,11 +282,141 @@ bool PipeClientIdMatchesConnectedProcess(HANDLE pipe, uint64_t client_id)
     ULONG client_process_id = 0;
     if (!GetNamedPipeClientProcessId(pipe, &client_process_id))
     {
-        // Best effort for older/exceptional hosts. When Windows provides the
-        // process identity, however, never accept a spoofed routing id.
-        return true;
+        return false;
     }
     return static_cast<DWORD>(client_id >> 32) == static_cast<DWORD>(client_process_id);
+}
+
+bool QueryProcessImagePath(HANDLE process, std::wstring &path)
+{
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;)
+    {
+        DWORD size = static_cast<DWORD>(buffer.size());
+        if (QueryFullProcessImageNameW(process, 0, buffer.data(), &size))
+        {
+            buffer.resize(size);
+            path = std::move(buffer);
+            return true;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || buffer.size() >= 32768)
+        {
+            return false;
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+}
+
+bool QueryTokenUserSidBytes(HANDLE token, std::vector<BYTE> &buffer, PSID &sid)
+{
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (needed == 0)
+    {
+        return false;
+    }
+    buffer.resize(needed);
+    if (!GetTokenInformation(token, TokenUser, buffer.data(), needed, &needed))
+    {
+        return false;
+    }
+    sid = reinterpret_cast<TOKEN_USER *>(buffer.data())->User.Sid;
+    return sid != nullptr;
+}
+
+bool QueryTokenIntegrityRid(HANDLE token, DWORD &rid)
+{
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &needed);
+    if (needed == 0)
+    {
+        return false;
+    }
+    std::vector<BYTE> buffer(needed);
+    if (!GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), needed, &needed))
+    {
+        return false;
+    }
+    PSID label_sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buffer.data())->Label.Sid;
+    if (!label_sid)
+    {
+        return false;
+    }
+    const PUCHAR sub_auth_count = GetSidSubAuthorityCount(label_sid);
+    if (!sub_auth_count || *sub_auth_count == 0)
+    {
+        return false;
+    }
+    rid = *GetSidSubAuthority(label_sid, static_cast<DWORD>(*sub_auth_count - 1));
+    return true;
+}
+
+// AuxPipe admits Low-IL and AppContainer TSF hosts so TerminalDeactivation can
+// still reach the Server. Privileged lifecycle/config commands therefore verify
+// the caller's token and (for RestartServer/StopServerForBackup) executable.
+bool IsAuthorizedControlPipeClient(HANDLE pipe, bool require_settings_process)
+{
+    ULONG client_process_id = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &client_process_id) || client_process_id == 0)
+    {
+        return false;
+    }
+
+    HANDLE client_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, client_process_id);
+    if (!client_process)
+    {
+        return false;
+    }
+
+    bool authorized = false;
+    HANDLE client_token = nullptr;
+    HANDLE self_token = nullptr;
+    if (OpenProcessToken(client_process, TOKEN_QUERY, &client_token) &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &self_token))
+    {
+        std::vector<BYTE> client_user_buf;
+        std::vector<BYTE> self_user_buf;
+        PSID client_sid = nullptr;
+        PSID self_sid = nullptr;
+        DWORD is_app_container = 1;
+        DWORD is_app_container_size = sizeof(is_app_container);
+        DWORD integrity_rid = 0;
+        if (QueryTokenUserSidBytes(client_token, client_user_buf, client_sid) &&
+            QueryTokenUserSidBytes(self_token, self_user_buf, self_sid) && EqualSid(client_sid, self_sid) &&
+            GetTokenInformation(client_token, TokenIsAppContainer, &is_app_container, sizeof(is_app_container),
+                                &is_app_container_size) &&
+            is_app_container == 0 && QueryTokenIntegrityRid(client_token, integrity_rid) &&
+            integrity_rid >= SECURITY_MANDATORY_MEDIUM_RID)
+        {
+            if (!require_settings_process || client_process_id == GetCurrentProcessId())
+            {
+                authorized = true;
+            }
+            else
+            {
+                std::wstring client_image;
+                std::wstring self_image;
+                if (QueryProcessImagePath(client_process, client_image) &&
+                    QueryProcessImagePath(GetCurrentProcess(), self_image))
+                {
+                    const std::filesystem::path expected =
+                        std::filesystem::path(self_image).parent_path() / L"MetasequoiaImeSettings.exe";
+                    authorized = _wcsicmp(client_image.c_str(), expected.c_str()) == 0;
+                }
+            }
+        }
+    }
+
+    if (self_token)
+    {
+        CloseHandle(self_token);
+    }
+    if (client_token)
+    {
+        CloseHandle(client_token);
+    }
+    CloseHandle(client_process);
+    return authorized;
 }
 
 bool ReadPipeHello(HANDLE pipe, UINT expected_pipe_role, FanyImePipeHello &hello)
@@ -325,12 +457,12 @@ namespace event_listener_detail
 {
 void WakeNamedPipeListenersForShutdown()
 {
-    WakePipeListener(FANY_IME_NAMED_PIPE);
-    WakePipeListener(FANY_IME_TO_TSF_NAMED_PIPE);
-    WakePipeListener(FANY_IME_TO_TSF_WORKER_THREAD_NAMED_PIPE);
-    WakePipeListener(FANY_IME_AUX_NAMED_PIPE);
-    WakePipeListener(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE);
-    WakePipeListener(FANY_IME_VOICE_CONTROL_NAMED_PIPE);
+    WakePipeListener(FanyImeIpc::BuildSessionPipeName(FANY_IME_NAMED_PIPE).c_str());
+    WakePipeListener(FanyImeIpc::BuildSessionPipeName(FANY_IME_TO_TSF_NAMED_PIPE).c_str());
+    WakePipeListener(FanyImeIpc::BuildSessionPipeName(FANY_IME_TO_TSF_WORKER_THREAD_NAMED_PIPE).c_str());
+    WakePipeListener(FanyImeIpc::BuildSessionPipeName(FANY_IME_AUX_NAMED_PIPE).c_str());
+    WakePipeListener(FanyImeIpc::BuildSessionPipeName(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE).c_str());
+    WakePipeListener(FanyImeIpc::BuildSessionPipeName(FANY_IME_VOICE_CONTROL_NAMED_PIPE).c_str());
     // The statistics listener blocks in ConnectNamedPipe on a PIPE_WAIT
     // instance just like the others, but its name carries the session id.
     // Without this wake a Server that never saw a statistics client would hang
@@ -1083,7 +1215,10 @@ void AuxPipeEventListenerLoopThread()
                     // Settings runs in its own process, so the restart it offers for
                     // backend changes has to travel the same cross-integrity Aux path
                     // the config notifications use. The Watchdog relaunches us.
-                    RestartServerProcess();
+                    if (IsAuthorizedControlPipeClient(listeningPipe, true))
+                    {
+                        RestartServerProcess();
+                    }
                 }
                 else if (message == L"StopServerForBackup")
                 {
@@ -1091,25 +1226,31 @@ void AuxPipeEventListenerLoopThread()
                     // and models. kStopExitCode makes the Watchdog exit with us instead
                     // of relaunching, so the settings process can apply files without a
                     // writer on the other end.
-                    ExitProcess(WatchdogProtocol::kStopExitCode);
+                    if (IsAuthorizedControlPipeClient(listeningPipe, true))
+                    {
+                        ExitProcess(WatchdogProtocol::kStopExitCode);
+                    }
                 }
                 else if (message == L"ConfigChanged" || message == L"InputSchemeChanged" ||
                          message == L"CandidateSkinRefresh")
                 {
-                    const UINT configMessage =
-                        message == L"InputSchemeChanged" ? WM_APPLY_IME_INPUT_SCHEME : WM_APPLY_IME_CONFIG;
-                    const WPARAM configWParam = message == L"CandidateSkinRefresh" ? 1 : 0;
-                    const HWND candidateWindow = ::global_hwnd;
-                    if (candidateWindow && IsWindow(candidateWindow))
+                    if (IsAuthorizedControlPipeClient(listeningPipe, false))
                     {
-                        PostMessageW(candidateWindow, configMessage, configWParam, 0);
-                    }
-                    else
-                    {
-                        // The next startup load reads the already-persisted
-                        // config. Explicit invalidation also prevents an early
-                        // cached timestamp from suppressing that convergence.
-                        InvalidateImeConfigWriteTime();
+                        const UINT configMessage =
+                            message == L"InputSchemeChanged" ? WM_APPLY_IME_INPUT_SCHEME : WM_APPLY_IME_CONFIG;
+                        const WPARAM configWParam = message == L"CandidateSkinRefresh" ? 1 : 0;
+                        const HWND candidateWindow = ::global_hwnd;
+                        if (candidateWindow && IsWindow(candidateWindow))
+                        {
+                            PostMessageW(candidateWindow, configMessage, configWParam, 0);
+                        }
+                        else
+                        {
+                            // The next startup load reads the already-persisted
+                            // config. Explicit invalidation also prevents an early
+                            // cached timestamp from suppressing that convergence.
+                            InvalidateImeConfigWriteTime();
+                        }
                     }
                 }
                 else

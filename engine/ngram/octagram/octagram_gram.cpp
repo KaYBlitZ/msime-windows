@@ -289,14 +289,15 @@ bool GramDb::open(const std::filesystem::path &file)
     }
     array_size_ = read_u32(view_ + kArraySizeOffset);
     const int32_t offset = static_cast<int32_t>(read_u32(view_ + kOffsetPtrOffset));
-    const char *self = view_ + kOffsetPtrOffset;
-    const char *array = self + offset;
-    // darts 单元 4 字节；镜像必须完整落在映射内。
-    if (offset < 0 || array < view_ || array_size_ > (view_bytes_ - static_cast<size_t>(array - view_)) / 4)
+    const size_t array_offset = offset >= 0 ? kOffsetPtrOffset + static_cast<size_t>(offset) : view_bytes_ + 1;
+    // darts 单元 4 字节；镜像必须非空且完整落在映射内。
+    if (offset < 0 || array_offset > view_bytes_ || array_size_ == 0 ||
+        array_size_ > (view_bytes_ - array_offset) / 4)
     {
         error_ = "double-array image out of bounds";
         return false;
     }
+    const char *array = view_ + array_offset;
     trie_.set_array(array, array_size_);
     return true;
 }
@@ -307,7 +308,10 @@ int GramDb::lookup(const char *context_encoded, const char *word_encoded, Match 
     size_t key_pos = 0;
     trie_.traverse(context_encoded, node_pos, key_pos);
     if (key_pos == std::strlen(context_encoded))
-        return static_cast<int>(trie_.commonPrefixSearch(word_encoded, results, kMaxResults, 0, node_pos));
+    {
+        const size_t found = trie_.commonPrefixSearch(word_encoded, results, kMaxResults, 0, node_pos);
+        return static_cast<int>((std::min<size_t>)(found, static_cast<size_t>(kMaxResults)));
+    }
     return 0;
 }
 
@@ -342,7 +346,7 @@ double GramDb::query(std::string_view context, std::string_view word, bool is_re
     {
         ++s.context_windows;
         Match matches[kMaxResults];
-        const int num = lookup(context_ptr, word_query.bytes, matches);
+        const int num = (std::min)(lookup(context_ptr, word_query.bytes, matches), kMaxResults);
         if (num <= 0)
             continue;
         ++s.matched_windows;

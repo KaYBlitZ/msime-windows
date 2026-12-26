@@ -268,6 +268,17 @@ TEST_CASE(ipc_pipe_security_descriptor_fails_closed_without_an_owner_sid)
     REQUIRE(FanyImeIpc::BuildPipeSecurityDescriptorSddl(L"").empty());
 }
 
+TEST_CASE(ipc_session_pipe_name_carries_the_decimal_session_suffix)
+{
+    REQUIRE_EQ(FanyImeBuildSessionPipeName(FANY_IME_NAMED_PIPE, 0), std::wstring(L"\\\\.\\pipe\\FanyImeNamedPipe-0"));
+    REQUIRE_EQ(FanyImeBuildSessionPipeName(FANY_IME_AUX_NAMED_PIPE, 7),
+               std::wstring(L"\\\\.\\pipe\\FanyImeAuxNamedPipe-7"));
+    REQUIRE(FanyImeBuildSessionPipeName(nullptr, 1).empty());
+    REQUIRE_EQ(FanyImeIpc::BuildSessionPipeName(FANY_IME_NAMED_PIPE),
+               FanyImeBuildSessionPipeName(FANY_IME_NAMED_PIPE,
+                                           static_cast<uint32_t>(FanyImeIpc::CurrentPipeSessionId())));
+}
+
 TEST_CASE(stats_pipe_name_carries_the_decimal_session_suffix)
 {
     // Named pipes are machine-global; a missing or non-decimal suffix would let
