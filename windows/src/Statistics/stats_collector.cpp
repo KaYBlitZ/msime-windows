@@ -1,6 +1,7 @@
 #include "stats_collector.h"
 #include "Ipc.h"
 #include <Windows.h>
+#include <aclapi.h>
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -67,8 +68,26 @@ bool VerifyStatsPipeServerIdentity(HANDLE pipe)
         DWORD size = sizeof(isAppContainer);
         const BOOL read =
             GetTokenInformation(selfToken, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer), &size);
+        bool ownerMatches = false;
+        if (read != FALSE && isAppContainer != 0)
+        {
+            DWORD selfUserSize = 0;
+            GetTokenInformation(selfToken, TokenUser, nullptr, 0, &selfUserSize);
+            std::vector<BYTE> selfUser(selfUserSize);
+            PSID pipeOwnerSid = nullptr;
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            if (selfUserSize != 0 &&
+                GetTokenInformation(selfToken, TokenUser, selfUser.data(), selfUserSize, &selfUserSize) &&
+                GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &pipeOwnerSid, nullptr, nullptr,
+                                nullptr, &sd) == ERROR_SUCCESS)
+            {
+                const PSID selfSid = reinterpret_cast<TOKEN_USER *>(selfUser.data())->User.Sid;
+                ownerMatches = pipeOwnerSid != nullptr && EqualSid(pipeOwnerSid, selfSid) != FALSE;
+                LocalFree(sd);
+            }
+        }
         CloseHandle(selfToken);
-        return read != FALSE && isAppContainer != 0;
+        return ownerMatches;
     }
 
     bool verified = false;

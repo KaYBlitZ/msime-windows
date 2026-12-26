@@ -70,7 +70,7 @@ bool IsCurrentProcessElevated()
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
     {
-        return false;
+        return true;
     }
     bool elevated = false;
     TOKEN_ELEVATION elevation = {};

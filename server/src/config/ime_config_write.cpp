@@ -104,6 +104,75 @@ HWND FindImeServerCandidateWindow()
     return FindWindowW(L"metasequoiaime_windows", nullptr);
 }
 
+bool QueryProcessImagePath(HANDLE process, std::wstring &path)
+{
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;)
+    {
+        DWORD size = static_cast<DWORD>(buffer.size());
+        if (QueryFullProcessImageNameW(process, 0, buffer.data(), &size))
+        {
+            buffer.resize(size);
+            path = std::move(buffer);
+            return true;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || buffer.size() >= 32768)
+            return false;
+        buffer.resize(buffer.size() * 2);
+    }
+}
+
+bool VerifyAuxPipeServer(HANDLE pipe)
+{
+    ULONG serverPid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &serverPid) || serverPid == 0)
+        return false;
+    HANDLE serverProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, serverPid);
+    if (!serverProcess)
+        return false;
+
+    bool verified = false;
+    HANDLE serverToken = nullptr;
+    HANDLE selfToken = nullptr;
+    if (OpenProcessToken(serverProcess, TOKEN_QUERY, &serverToken) &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &selfToken))
+    {
+        DWORD serverUserSize = 0;
+        DWORD selfUserSize = 0;
+        GetTokenInformation(serverToken, TokenUser, nullptr, 0, &serverUserSize);
+        GetTokenInformation(selfToken, TokenUser, nullptr, 0, &selfUserSize);
+        std::vector<BYTE> serverUser(serverUserSize);
+        std::vector<BYTE> selfUser(selfUserSize);
+        DWORD isAppContainer = 1;
+        DWORD isAppContainerSize = sizeof(isAppContainer);
+        if (serverUserSize != 0 && selfUserSize != 0 &&
+            GetTokenInformation(serverToken, TokenUser, serverUser.data(), serverUserSize, &serverUserSize) &&
+            GetTokenInformation(selfToken, TokenUser, selfUser.data(), selfUserSize, &selfUserSize) &&
+            EqualSid(reinterpret_cast<TOKEN_USER *>(serverUser.data())->User.Sid,
+                     reinterpret_cast<TOKEN_USER *>(selfUser.data())->User.Sid) &&
+            GetTokenInformation(serverToken, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer),
+                                &isAppContainerSize) &&
+            isAppContainer == 0)
+        {
+            std::wstring serverImage;
+            std::wstring selfImage;
+            if (QueryProcessImagePath(serverProcess, serverImage) &&
+                QueryProcessImagePath(GetCurrentProcess(), selfImage))
+            {
+                const std::filesystem::path expected =
+                    std::filesystem::path(selfImage).parent_path() / L"MetasequoiaImeServer.exe";
+                verified = serverPid == GetCurrentProcessId() || _wcsicmp(serverImage.c_str(), expected.c_str()) == 0;
+            }
+        }
+    }
+    if (selfToken)
+        CloseHandle(selfToken);
+    if (serverToken)
+        CloseHandle(serverToken);
+    CloseHandle(serverProcess);
+    return verified;
+}
+
 bool SendAuxConfigNotification(const wchar_t *message)
 {
     // 这条通知只是「尽快处理一下」的提示，不是配置本身的载体：配置已经落在 config.toml 里，
@@ -118,6 +187,11 @@ bool SendAuxConfigNotification(const wchar_t *message)
     }
     if (pipe == INVALID_HANDLE_VALUE)
     {
+        return false;
+    }
+    if (!VerifyAuxPipeServer(pipe))
+    {
+        CloseHandle(pipe);
         return false;
     }
 

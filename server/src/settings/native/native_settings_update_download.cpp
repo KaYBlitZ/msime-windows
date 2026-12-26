@@ -16,6 +16,7 @@
 #include <cwctype>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <regex>
 #include <thread>
 #include <vector>
@@ -105,10 +106,17 @@ bool OpenAndHash(const std::filesystem::path &path, const std::string &expected_
     file = INVALID_HANDLE_VALUE;
     if (!IsSha256Hex(expected_hex))
         return false;
-    HANDLE handle =
-        CreateFileW(path.c_str(), GENERIC_READ, share_mode, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, share_mode, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return false;
+    BY_HANDLE_FILE_INFORMATION file_info{};
+    if (!GetFileInformationByHandle(handle, &file_info) ||
+        (file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    {
+        CloseHandle(handle);
+        return false;
+    }
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
@@ -149,6 +157,8 @@ bool OpenAndHash(const std::filesystem::path &path, const std::string &expected_
         CloseHandle(handle);
         return false;
     }
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN);
     file = handle;
     return true;
 }
@@ -678,14 +688,18 @@ std::wstring ExtractSignerSubject(HANDLE state_data)
 }
 
 SignatureCheck VerifyAuthenticodeAndExtractSubject(const std::filesystem::path &path, HANDLE locked_file,
-                                                   std::wstring &signer_subject)
+                                                   std::wstring &signer_subject, LONG *raw_status = nullptr)
 {
     signer_subject.clear();
     WINTRUST_FILE_INFO file_info{};
     file_info.cbStruct = sizeof(file_info);
     file_info.pcwszFilePath = path.c_str();
     if (locked_file != INVALID_HANDLE_VALUE && locked_file != nullptr)
+    {
+        LARGE_INTEGER zero{};
+        SetFilePointerEx(locked_file, zero, nullptr, FILE_BEGIN);
         file_info.hFile = locked_file;
+    }
     WINTRUST_DATA data{};
     data.cbStruct = sizeof(data);
     data.dwUIChoice = WTD_UI_NONE;
@@ -700,6 +714,8 @@ SignatureCheck VerifyAuthenticodeAndExtractSubject(const std::filesystem::path &
     data.dwStateAction = WTD_STATEACTION_VERIFY;
     GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     const LONG status = WinVerifyTrust(nullptr, &action, &data);
+    if (raw_status)
+        *raw_status = status;
     if (status == ERROR_SUCCESS)
         signer_subject = ExtractSignerSubject(data.hWVTStateData);
     data.dwStateAction = WTD_STATEACTION_CLOSE;
@@ -721,27 +737,58 @@ SignatureCheck VerifyAuthenticodeAndExtractSubject(const std::filesystem::path &
     }
 }
 
-const std::wstring &CurrentExecutableSignerSubject()
+enum class SelfSigState
 {
-    static const std::wstring subject = []() -> std::wstring {
-        std::wstring module_path(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(nullptr, module_path.data(), static_cast<DWORD>(module_path.size()));
-        if (length == 0 || length >= module_path.size())
-            return {};
-        module_path.resize(length);
-        std::wstring detected;
-        if (VerifyAuthenticodeAndExtractSubject(std::filesystem::path(module_path), INVALID_HANDLE_VALUE, detected) !=
-            SignatureCheck::Valid)
-            return {};
-        return detected;
-    }();
-    return subject;
+    Unknown,
+    Unsigned,
+    Signed,
+    Unverifiable,
+};
+
+struct SelfSignatureInfo
+{
+    SelfSigState state = SelfSigState::Unknown;
+    std::wstring subject;
+};
+
+// 缓存当前程序的签名状态：只有明确无签名（TRUST_E_NOSIGNATURE）或验证通过时才固定缓存；
+// 离线/信任链暂不可达（Unverifiable）绝不缓存成「无签名」，避免离线启动后静默降级跳过验签。
+SelfSignatureInfo InspectCurrentExecutableSignature()
+{
+    static std::mutex mutex;
+    static SelfSignatureInfo cached;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (cached.state == SelfSigState::Unsigned || cached.state == SelfSigState::Signed)
+        return cached;
+
+    std::wstring module_path(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, module_path.data(), static_cast<DWORD>(module_path.size()));
+    if (length == 0 || length >= module_path.size())
+        return {SelfSigState::Unverifiable, {}};
+    module_path.resize(length);
+
+    const std::filesystem::path self_path(module_path);
+    std::wstring detected;
+    LONG raw_status = ERROR_SUCCESS;
+    const SignatureCheck check =
+        VerifyAuthenticodeAndExtractSubject(self_path, INVALID_HANDLE_VALUE, detected, &raw_status);
+    if (check == SignatureCheck::Valid && !detected.empty())
+    {
+        cached = {SelfSigState::Signed, std::move(detected)};
+        return cached;
+    }
+    if (raw_status == TRUST_E_NOSIGNATURE)
+    {
+        cached = {SelfSigState::Unsigned, {}};
+        return cached;
+    }
+    return {SelfSigState::Unverifiable, {}};
 }
 } // namespace
 
 bool CurrentExecutableRequiresSignature()
 {
-    return !CurrentExecutableSignerSubject().empty();
+    return InspectCurrentExecutableSignature().state != SelfSigState::Unsigned;
 }
 
 SignatureCheck VerifyAuthenticode(const std::filesystem::path &path, HANDLE locked_file)
@@ -750,9 +797,11 @@ SignatureCheck VerifyAuthenticode(const std::filesystem::path &path, HANDLE lock
     const SignatureCheck check = VerifyAuthenticodeAndExtractSubject(path, locked_file, installer_subject);
     if (check != SignatureCheck::Valid)
         return check;
-    const std::wstring &expected_subject = CurrentExecutableSignerSubject();
-    if (!expected_subject.empty() &&
-        (installer_subject.empty() || _wcsicmp(installer_subject.c_str(), expected_subject.c_str()) != 0))
+    const SelfSignatureInfo self = InspectCurrentExecutableSignature();
+    if (self.state == SelfSigState::Unverifiable)
+        return SignatureCheck::Unverifiable;
+    if (self.state == SelfSigState::Signed &&
+        (installer_subject.empty() || _wcsicmp(installer_subject.c_str(), self.subject.c_str()) != 0))
     {
         return SignatureCheck::Invalid;
     }

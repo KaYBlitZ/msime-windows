@@ -187,6 +187,15 @@ std::wstring WideFromAscii(const char *name)
     return wide;
 }
 
+std::wstring StripExtendedPrefix(const std::wstring &final_path)
+{
+    if (final_path.rfind(L"\\\\?\\UNC\\", 0) == 0)
+        return L"\\\\" + final_path.substr(8);
+    if (final_path.rfind(L"\\\\?\\", 0) == 0 && final_path.size() - 4 < MAX_PATH)
+        return final_path.substr(4);
+    return final_path;
+}
+
 // 失败返回中文原因；成功时 g_api 可用。调用方持有 g_runtime_mutex。
 std::string LoadRuntimeLocked()
 {
@@ -194,14 +203,24 @@ std::string LoadRuntimeLocked()
         return {};
     if (!RuntimeInstalled())
         return "本地识别运行库尚未下载，请在设置的“语音输入”里下载模型";
-    const fs::path directory = RuntimeDirectory();
+    const fs::path directory = RuntimeDirectory().lexically_normal().make_preferred();
 
-    // 锁住 runtime 及其在数据目录内的父目录，拒绝符号链接/目录联接：
-    // 只锁文件句柄挡不住在校验和 LoadLibraryExW 之间切换目录联接。
+    // 从卷根以下逐级锁住全部祖先目录，拒绝整条路径上的任何符号链接/目录联接：
+    // 只锁文件句柄或末段目录挡不住在校验和 LoadLibraryExW 之间切换上级目录联接。
+    std::vector<fs::path> ancestors;
+    const fs::path root = directory.root_path();
+    for (fs::path cur = directory; !cur.empty() && cur != root; cur = cur.parent_path())
+    {
+        ancestors.push_back(cur);
+        if (cur == cur.parent_path())
+            break;
+    }
+    std::reverse(ancestors.begin(), ancestors.end());
+    if (ancestors.empty())
+        return "本地识别运行库目录异常，请在设置里删除后重新下载";
+
     std::vector<HandleGuard> dir_locks;
-    const fs::path models_dir = directory.parent_path().parent_path();
-    const fs::path guarded_dirs[] = {models_dir.parent_path(), models_dir, directory.parent_path(), directory};
-    for (const fs::path &dir : guarded_dirs)
+    for (const fs::path &dir : ancestors)
     {
         HandleGuard handle(CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -215,7 +234,7 @@ std::string LoadRuntimeLocked()
         return "本地识别运行库目录异常，请在设置里删除后重新下载";
 
     // 先把每个 DLL 以拒绝写入、删除、跟踪重解析点的方式打开并校验，句柄一直留到全部载入之后：
-    // 这期间文件和所在目录都换不掉，载入的就是校验过的那一份。
+    // 这期间文件和整条目录链都换不掉，载入的就是校验过的那一份。
     std::vector<HandleGuard> locks;
     std::vector<std::wstring> load_paths;
     for (const RuntimeLibrary &library : RuntimeLibraries())
@@ -237,7 +256,7 @@ std::string LoadRuntimeLocked()
             Sha256Hex(file.get()) != library.sha256)
             return std::string("本地识别运行库 ") + library.name + " 校验失败，请在设置里删除后重新下载";
         locks.push_back(std::move(file));
-        load_paths.push_back(path.wstring());
+        load_paths.push_back(StripExtendedPrefix(file_final_path));
     }
     HMODULE sherpa = nullptr;
     for (std::size_t i = 0; i < RuntimeLibraries().size(); ++i)

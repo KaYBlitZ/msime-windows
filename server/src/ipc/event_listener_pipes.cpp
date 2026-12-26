@@ -436,7 +436,8 @@ void WakePipeListener(const wchar_t *pipe_name)
 {
     for (int retry = 0; retry < 20; ++retry)
     {
-        HANDLE wake_pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        HANDLE wake_pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                       SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (wake_pipe && wake_pipe != INVALID_HANDLE_VALUE)
         {
             CloseHandle(wake_pipe);
@@ -1287,9 +1288,14 @@ void AuxPipeEventListenerLoopThread()
             }
         }
         LogPipeDisconnect(L"aux-pipe");
-        DisconnectNamedPipe(listeningPipe);
-        CloseHandle(listeningPipe);
-        listeningPipe = INVALID_HANDLE_VALUE;
+        // Keep the single-instance pipe handle open across connections so no
+        // other process can squat the pipe name during a CloseHandle/recreate gap.
+        DWORD waitMode = PIPE_READMODE_MESSAGE | PIPE_WAIT;
+        if (!DisconnectNamedPipe(listeningPipe) || !SetNamedPipeHandleState(listeningPipe, &waitMode, nullptr, nullptr))
+        {
+            CloseHandle(listeningPipe);
+            listeningPipe = INVALID_HANDLE_VALUE;
+        }
     }
     if (listeningPipe && listeningPipe != INVALID_HANDLE_VALUE)
     {
@@ -1380,10 +1386,19 @@ void TsfDiagnosticPipeEventListenerLoopThread()
 
         if (listeningPipe && listeningPipe != INVALID_HANDLE_VALUE)
         {
-            DisconnectNamedPipe(listeningPipe);
-            CloseHandle(listeningPipe);
-            listeningPipe = INVALID_HANDLE_VALUE;
+            DWORD waitMode = PIPE_READMODE_MESSAGE | PIPE_WAIT;
+            if (!DisconnectNamedPipe(listeningPipe) ||
+                !SetNamedPipeHandleState(listeningPipe, &waitMode, nullptr, nullptr))
+            {
+                CloseHandle(listeningPipe);
+                listeningPipe = INVALID_HANDLE_VALUE;
+            }
         }
+    }
+    if (listeningPipe && listeningPipe != INVALID_HANDLE_VALUE)
+    {
+        DisconnectNamedPipe(listeningPipe);
+        CloseHandle(listeningPipe);
     }
 }
 } // namespace FanyNamedPipe

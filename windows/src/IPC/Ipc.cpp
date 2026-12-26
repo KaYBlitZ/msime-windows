@@ -3,6 +3,7 @@
 #include "../../../engine/contracts/diagnostic_key_label.h"
 #include "../../../engine/contracts/ipc_negotiation.h"
 #include "../../../engine/contracts/long_commit_text.h"
+#include <aclapi.h>
 #include <algorithm>
 #include <cstring>
 #include <debugapi.h>
@@ -231,6 +232,54 @@ std::wstring ReadInstalledServerImagePath()
     return path;
 }
 
+bool VerifyPipeOwnerMatchesCurrentUser(HANDLE pipe)
+{
+    HANDLE selfToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &selfToken))
+    {
+        return false;
+    }
+    std::vector<BYTE> selfUserBuf;
+    PSID selfSid = nullptr;
+    const bool haveSelfSid = QueryTokenUserSid(selfToken, selfUserBuf, selfSid);
+    CloseHandle(selfToken);
+    if (!haveSelfSid)
+    {
+        return false;
+    }
+    PSID pipeOwnerSid = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &pipeOwnerSid, nullptr, nullptr, nullptr,
+                        &sd) != ERROR_SUCCESS)
+    {
+        return false;
+    }
+    const bool matches = pipeOwnerSid != nullptr && EqualSid(pipeOwnerSid, selfSid) != FALSE;
+    LocalFree(sd);
+    return matches;
+}
+
+std::wstring NormalizeWin32Path(const std::wstring &path)
+{
+    if (path.empty())
+    {
+        return {};
+    }
+    const DWORD needed = GetLongPathNameW(path.c_str(), nullptr, 0);
+    if (needed == 0)
+    {
+        return path;
+    }
+    std::wstring expanded(needed, L'\0');
+    const DWORD written = GetLongPathNameW(path.c_str(), expanded.data(), needed);
+    if (written == 0 || written >= needed)
+    {
+        return path;
+    }
+    expanded.resize(written);
+    return expanded;
+}
+
 // Verify that the peer owning a Server named pipe belongs to the same user
 // account, is not a Low-IL or AppContainer process, and (for installed builds)
 // matches the HKLM-registered ServerPath executable.
@@ -245,10 +294,11 @@ bool VerifyPipeServerIdentity(HANDLE pipe)
     HANDLE serverProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, serverPid);
     if (!serverProcess)
     {
-        // AppContainer sandboxes are denied OpenProcess against external
-        // processes by OS policy; allow only when this host itself is an
-        // AppContainer, and fail closed for every Medium/High-IL host.
-        return GetLastError() == ERROR_ACCESS_DENIED && IsCurrentProcessAppContainer();
+        // AppContainer sandboxes cannot OpenProcess external processes by OS
+        // policy, so verify that the pipe object owner SID matches our own user
+        // account (READ_CONTROL is granted to AC in the Server pipe SDDL).
+        return GetLastError() == ERROR_ACCESS_DENIED && IsCurrentProcessAppContainer() &&
+               VerifyPipeOwnerMatchesCurrentUser(pipe);
     }
 
     bool verified = false;
@@ -273,10 +323,13 @@ bool VerifyPipeServerIdentity(HANDLE pipe)
         {
             if (IsInstalledSystemTipModule())
             {
-                const std::wstring expectedServerPath = ReadInstalledServerImagePath();
+                const std::wstring expectedServerPath = NormalizeWin32Path(ReadInstalledServerImagePath());
                 std::wstring serverImagePath;
-                verified = !expectedServerPath.empty() && QueryProcessImagePath(serverProcess, serverImagePath) &&
-                           _wcsicmp(serverImagePath.c_str(), expectedServerPath.c_str()) == 0;
+                if (!expectedServerPath.empty() && QueryProcessImagePath(serverProcess, serverImagePath))
+                {
+                    const std::wstring normalizedImage = NormalizeWin32Path(serverImagePath);
+                    verified = _wcsicmp(normalizedImage.c_str(), expectedServerPath.c_str()) == 0;
+                }
             }
             else
             {

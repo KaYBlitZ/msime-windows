@@ -224,6 +224,34 @@ bool HasMediumNoWriteUpLabel(HANDLE handle, PSID medium_sid)
     return found;
 }
 
+bool HasExplicitAceForSid(PACL dacl, PSID target_sid)
+{
+    ACL_SIZE_INFORMATION info{};
+    if (!dacl || !GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation))
+    {
+        return false;
+    }
+    for (DWORD index = 0; index < info.AceCount; ++index)
+    {
+        void *raw = nullptr;
+        if (!GetAce(dacl, index, &raw))
+        {
+            continue;
+        }
+        const auto *header = static_cast<const ACE_HEADER *>(raw);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || (header->AceFlags & INHERITED_ACE) != 0)
+        {
+            continue;
+        }
+        const auto *ace = static_cast<const ACCESS_ALLOWED_ACE *>(raw);
+        if (EqualSid(const_cast<DWORD *>(&ace->SidStart), target_sid))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ApplyOwnerAccessAndMediumIntegrity(const std::wstring &path)
 {
     // 打开句柄时拒绝跟踪重解析点，避免通过目录联接或符号链接修改无关系统路径的 ACL。
@@ -250,32 +278,58 @@ void ApplyOwnerAccessAndMediumIntegrity(const std::wstring &path)
         return;
     }
 
-    // 仅向当前进程账户 SID 授权，不向 BUILTIN\Users 放开个人数据目录。
+    // 仅向当前进程账户 SID 授权，并撤销旧版遗留的显式 BUILTIN\Users 授权（保留父级继承 ACL）。
     std::vector<BYTE> user_buf;
     PSID user_sid = nullptr;
     if (QueryCurrentProcessUserSid(user_buf, user_sid))
     {
-        EXPLICIT_ACCESSW access{};
-        access.grfAccessPermissions = GENERIC_ALL;
-        access.grfAccessMode = GRANT_ACCESS;
-        access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
-        access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        access.Trustee.TrusteeType = TRUSTEE_IS_USER;
-        access.Trustee.ptstrName = static_cast<LPWSTR>(user_sid);
+        PSID users_sid = nullptr;
+        const bool have_users_sid = ConvertStringSidToSidW(L"S-1-5-32-545", &users_sid) != FALSE;
 
         PACL old_dacl = nullptr;
         PSECURITY_DESCRIPTOR descriptor = nullptr;
-        PACL new_dacl = nullptr;
         if (GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &old_dacl, nullptr,
                             &descriptor) == ERROR_SUCCESS)
         {
-            if (!HasAccountFullAccessAce(old_dacl, user_sid) &&
-                SetEntriesInAclW(1, &access, old_dacl, &new_dacl) == ERROR_SUCCESS)
+            const bool needs_owner = !HasAccountFullAccessAce(old_dacl, user_sid);
+            const bool has_legacy_users = have_users_sid && HasExplicitAceForSid(old_dacl, users_sid);
+            if (needs_owner || has_legacy_users)
             {
-                SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, new_dacl, nullptr);
-                LocalFree(new_dacl);
+                std::vector<EXPLICIT_ACCESSW> entries;
+                if (has_legacy_users)
+                {
+                    EXPLICIT_ACCESSW revoke{};
+                    revoke.grfAccessMode = REVOKE_ACCESS;
+                    revoke.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+                    revoke.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+                    revoke.Trustee.ptstrName = static_cast<LPWSTR>(users_sid);
+                    entries.push_back(revoke);
+                }
+                if (needs_owner)
+                {
+                    EXPLICIT_ACCESSW grant{};
+                    grant.grfAccessPermissions = GENERIC_ALL;
+                    grant.grfAccessMode = GRANT_ACCESS;
+                    grant.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+                    grant.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+                    grant.Trustee.TrusteeType = TRUSTEE_IS_USER;
+                    grant.Trustee.ptstrName = static_cast<LPWSTR>(user_sid);
+                    entries.push_back(grant);
+                }
+                PACL new_dacl = nullptr;
+                if (SetEntriesInAclW(static_cast<ULONG>(entries.size()), entries.data(), old_dacl, &new_dacl) ==
+                    ERROR_SUCCESS)
+                {
+                    SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, new_dacl,
+                                    nullptr);
+                    LocalFree(new_dacl);
+                }
             }
             LocalFree(descriptor);
+        }
+        if (users_sid)
+        {
+            LocalFree(users_sid);
         }
     }
 

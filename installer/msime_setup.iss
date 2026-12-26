@@ -253,6 +253,9 @@ var
 function GetFileAttributesW(lpFileName: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
+function GetUserNameExW(NameFormat: Integer; lpNameBuffer: String; var nSize: Cardinal): Boolean;
+  external 'GetUserNameExW@secur32.dll stdcall';
+
 function IsReparsePoint(const Path: String): Boolean;
 var
   Attrs: Cardinal;
@@ -268,17 +271,84 @@ begin
     ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
 end;
 
+function PathOrAncestorIsReparsePoint(const Path: String): Boolean;
+var
+  Cur: String;
+  Parent: String;
+begin
+  Result := False;
+  Cur := RemoveBackslashUnlessRoot(Trim(Path));
+  while (Cur <> '') and (Length(Cur) > 3) do
+  begin
+    if IsReparsePoint(Cur) then
+    begin
+      Result := True;
+      exit;
+    end;
+    Parent := RemoveBackslashUnlessRoot(ExtractFileDir(Cur));
+    if (Parent = '') or (CompareText(Parent, Cur) = 0) then
+      break;
+    Cur := Parent;
+  end;
+end;
+
+function SubtreeHasReparsePoint(const Directory: String): Boolean;
+var
+  FindRec: TFindRec;
+  ChildPath: String;
+begin
+  Result := False;
+  if (Directory = '') or (not DirExists(Directory)) then
+    exit;
+  if IsReparsePoint(Directory) then
+  begin
+    Result := True;
+    exit;
+  end;
+  if FindFirst(AddBackslash(Directory) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          if (FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+          begin
+            Result := True;
+            exit;
+          end;
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          begin
+            ChildPath := AddBackslash(Directory) + FindRec.Name;
+            if SubtreeHasReparsePoint(ChildPath) then
+            begin
+              Result := True;
+              exit;
+            end;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 function ResolveInstallUserPrincipal: String;
 var
-  UserName: String;
-  UserDomain: String;
+  Buffer: String;
+  Size: Cardinal;
 begin
-  UserName := Trim(GetUserNameString);
-  UserDomain := Trim(GetEnv('USERDOMAIN'));
-  if (UserDomain <> '') and (UserName <> '') then
-    Result := UserDomain + '\' + UserName
+  { 直接向 Windows LSA 查询 NameSamCompatible（DOMAIN\User），不依赖可被篡改的环境变量。}
+  Size := 256;
+  SetLength(Buffer, Size);
+  if GetUserNameExW(2, Buffer, Size) and (Size > 0) then
+  begin
+    if Buffer[Size] = #0 then
+      Size := Size - 1;
+    Result := Trim(Copy(Buffer, 1, Size));
+  end
   else
-    Result := UserName;
+    Result := Trim(GetUserNameString);
   StringChangeEx(Result, '"', '', True);
 end;
 
@@ -552,6 +622,11 @@ begin
   if CompareText(RemoveBackslashUnlessRoot(Directory), Copy(Directory, 1, 2)) = 0 then
   begin
     Result := '不能直接使用驱动器根目录，请指定一个子目录。';
+    exit;
+  end;
+  if PathOrAncestorIsReparsePoint(Directory) or SubtreeHasReparsePoint(Directory) then
+  begin
+    Result := '数据目录及其上级或子目录不能包含符号链接或目录联接，请另选一个普通目录。';
     exit;
   end;
 
@@ -1102,13 +1177,13 @@ begin
   // Also required when the data directory sits on another volume: files the elevated setup
   // copied there inherit the parent's ACL, which may not let a Medium-IL Server write them.
   AppDataPath := GetDataDir('');
-  if IsReparsePoint(AppDataPath) then
+  if PathOrAncestorIsReparsePoint(AppDataPath) or SubtreeHasReparsePoint(AppDataPath) then
   begin
     Log('Refusing to modify ACLs on reparse-point data directory: ' + AppDataPath);
     exit;
   end;
   ForceDirectories(AppDataPath);
-  if IsReparsePoint(AppDataPath) then
+  if PathOrAncestorIsReparsePoint(AppDataPath) or SubtreeHasReparsePoint(AppDataPath) then
   begin
     Log('Refusing to modify ACLs on reparse-point data directory: ' + AppDataPath);
     exit;
@@ -2004,6 +2079,15 @@ begin
   { 静默安装也必须在最终目录确定后、配置迁移前检查。}
   UserConfigExistedBeforeInstall := UserConfigExistsBeforeInstall;
 #endif
+  if PathOrAncestorIsReparsePoint(GetDataDir('')) or SubtreeHasReparsePoint(GetDataDir('')) then
+  begin
+    Result := '数据目录或其子目录包含符号链接/目录联接，安装程序已中止以保护系统安全。';
+    exit;
+  end;
+  { 在 [Files] 解包和词库/备份/迁移写入前先收紧数据目录 ACL（移除旧版 BUILTIN\Users 授权）。}
+  if DirExists(GetDataDir('')) then
+    EnsureImeUserDataDir;
+
   { 迁移会往目录里搬文件，所以要在那之前记下它是不是空着被接手的。}
   DataDirAdoptedEmpty :=
     OwnsDataDirExclusively(GetDataDir('')) or DirectoryIsEmpty(GetDataDir(''));

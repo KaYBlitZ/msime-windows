@@ -76,7 +76,7 @@ $markerHeader = [regex]::Match((Get-IssRoutine $iss 'WriteDataDirMarker').Body, 
 Assert-That ($markerHeader -ne '') 'msime_setup.iss WriteDataDirMarker has no header line'
 
 $routineNames = @(
-    'IsReparsePoint',
+    'IsReparsePoint', 'PathOrAncestorIsReparsePoint', 'SubtreeHasReparsePoint',
     'DataDirMarkerPath', 'DataDirHasMarker', 'DataDirMarkerIsExclusive', 'OwnsDataDirExclusively',
     'WriteDataDirMarker', 'IsPathInside', 'DirectoryIsEmpty', 'DataDirRejectionReason', 'AdoptableDataDir'
 ) + (Get-RangeNames $iss 'IsUserDatabaseFile' 'IsKnownAppDataItem') + @(

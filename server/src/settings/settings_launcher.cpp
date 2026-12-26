@@ -8,6 +8,7 @@
 #include <shldisp.h>
 #include <shlobj.h>
 #include <filesystem>
+#include <vector>
 
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "Ole32.lib")
@@ -23,6 +24,46 @@ constexpr UINT kActivateSettings = WM_APP + 1;
 constexpr UINT kOpenSettingsAbout = WM_APP + 2;
 constexpr UINT kQuitSettings = WM_APP + 5;
 constexpr UINT kOpenSettingsVoice = WM_APP + 7;
+
+bool IsCurrentProcessPrivileged()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return true;
+
+    bool privileged = false;
+    DWORD ui_access = 0;
+    DWORD size = sizeof(ui_access);
+    if (GetTokenInformation(token, TokenUIAccess, &ui_access, sizeof(ui_access), &size) && ui_access != 0)
+        privileged = true;
+    if (!privileged)
+    {
+        TOKEN_ELEVATION elevation{};
+        size = sizeof(elevation);
+        if (GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) &&
+            elevation.TokenIsElevated != 0)
+            privileged = true;
+    }
+    if (!privileged)
+    {
+        DWORD needed = 0;
+        GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &needed);
+        if (needed != 0)
+        {
+            std::vector<BYTE> buffer(needed);
+            if (GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), needed, &needed))
+            {
+                PSID label_sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buffer.data())->Label.Sid;
+                const PUCHAR count = label_sid ? GetSidSubAuthorityCount(label_sid) : nullptr;
+                if (count && *count > 0 &&
+                    *GetSidSubAuthority(label_sid, static_cast<DWORD>(*count - 1)) >= SECURITY_MANDATORY_HIGH_RID)
+                    privileged = true;
+            }
+        }
+    }
+    CloseHandle(token);
+    return privileged;
+}
 
 // 经非提权桌面外壳（explorer.exe）启动设置窗口，避免 MetasequoiaImeServer.exe 的
 // uiAccess=true 令牌继承到设置进程及其打开的浏览器/文件夹/安装程序。
@@ -149,9 +190,16 @@ bool OpenSiblingApplication(const wchar_t *executable_name, const wchar_t *windo
 
     const std::filesystem::path application_path = std::filesystem::path(module_path).parent_path() / executable_name;
     const std::wstring directory = application_path.parent_path().wstring();
-    if (de_elevate && LaunchViaDesktopShell(application_path.c_str(), nullptr, directory.c_str()))
+    if (de_elevate)
     {
-        return true;
+        if (LaunchViaDesktopShell(application_path.c_str(), nullptr, directory.c_str()))
+        {
+            return true;
+        }
+        if (IsCurrentProcessPrivileged())
+        {
+            return false;
+        }
     }
     const HINSTANCE result =
         ShellExecuteW(nullptr, L"open", application_path.c_str(), nullptr, directory.c_str(), SW_SHOWNORMAL);
@@ -200,6 +248,8 @@ static bool OpenSettingsSection(UINT message, const wchar_t *argument)
     const std::wstring directory = application_path.parent_path().wstring();
     if (LaunchViaDesktopShell(application_path.c_str(), argument, directory.c_str()))
         return true;
+    if (IsCurrentProcessPrivileged())
+        return false;
     const HINSTANCE result =
         ShellExecuteW(nullptr, L"open", application_path.c_str(), argument, directory.c_str(), SW_SHOWNORMAL);
     return reinterpret_cast<INT_PTR>(result) > 32;

@@ -233,6 +233,27 @@ GramDb::~GramDb()
 
 bool GramDb::open(const std::filesystem::path &file)
 {
+    auto reset_mapping = [&]() {
+        trie_.clear();
+        array_size_ = 0;
+        view_bytes_ = 0;
+        if (view_ != nullptr)
+        {
+            UnmapViewOfFile(view_);
+            view_ = nullptr;
+        }
+        if (mapping_handle_ != nullptr)
+        {
+            CloseHandle(mapping_handle_);
+            mapping_handle_ = nullptr;
+        }
+        if (file_handle_ != nullptr)
+        {
+            CloseHandle(file_handle_);
+            file_handle_ = nullptr;
+        }
+    };
+    reset_mapping();
     error_.clear();
 
     // std::filesystem::path 在 Windows 上是宽字符，直接喂 Create*W，不经窄化。
@@ -242,7 +263,6 @@ bool GramDb::open(const std::filesystem::path &file)
     if (file_handle_ == INVALID_HANDLE_VALUE)
     {
         // 归一成 void* 空值：INVALID_HANDLE_VALUE 不是 nullptr，但语义上就是没打开。
-        CloseHandle(file_handle_);
         file_handle_ = nullptr;
         error_ = "cannot open file";
         return false;
@@ -251,6 +271,7 @@ bool GramDb::open(const std::filesystem::path &file)
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file_handle_, &size) || size.QuadPart <= 0)
     {
+        reset_mapping();
         error_ = "empty file";
         return false;
     }
@@ -259,12 +280,14 @@ bool GramDb::open(const std::filesystem::path &file)
     mapping_handle_ = CreateFileMappingW(file_handle_, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (mapping_handle_ == nullptr)
     {
+        reset_mapping();
         error_ = "cannot create mapping";
         return false;
     }
     view_ = static_cast<const char *>(MapViewOfFile(mapping_handle_, FILE_MAP_READ, 0, 0, 0));
     if (view_ == nullptr)
     {
+        reset_mapping();
         error_ = "cannot map view";
         return false;
     }
@@ -278,6 +301,7 @@ bool GramDb::open(const std::filesystem::path &file)
     constexpr size_t kHeaderBytes = 44;
     if (view_bytes_ < kHeaderBytes)
     {
+        reset_mapping();
         error_ = "file too small for Metadata";
         return false;
     }
@@ -285,6 +309,7 @@ bool GramDb::open(const std::filesystem::path &file)
     if (format != "Rime::Grammar/")
     {
         error_ = "format magic mismatch: " + std::string(format);
+        reset_mapping();
         return false;
     }
     array_size_ = read_u32(view_ + kArraySizeOffset);
@@ -293,6 +318,7 @@ bool GramDb::open(const std::filesystem::path &file)
     // darts 单元 4 字节；镜像必须完整落在映射内。空表（array_size_ == 0）由 Darts 边界检查安全拦截。
     if (offset < 0 || array_offset > view_bytes_ || array_size_ > (view_bytes_ - array_offset) / 4)
     {
+        reset_mapping();
         error_ = "double-array image out of bounds";
         return false;
     }
