@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $probeTimeoutSeconds = 60
@@ -76,6 +76,7 @@ $markerHeader = [regex]::Match((Get-IssRoutine $iss 'WriteDataDirMarker').Body, 
 Assert-That ($markerHeader -ne '') 'msime_setup.iss WriteDataDirMarker has no header line'
 
 $routineNames = @(
+    'IsReparsePoint',
     'DataDirMarkerPath', 'DataDirHasMarker', 'DataDirMarkerIsExclusive', 'OwnsDataDirExclusively',
     'WriteDataDirMarker', 'IsPathInside', 'DirectoryIsEmpty', 'DataDirRejectionReason', 'AdoptableDataDir'
 ) + (Get-RangeNames $iss 'IsUserDatabaseFile' 'IsKnownAppDataItem') + @(
@@ -90,6 +91,8 @@ $constantsText = @(
     "  DataDirMarkerName = '$markerName';"
     "  DataDirExclusiveTag = '$exclusiveTag';"
     "  DataDirSubfolderName = '$subfolderName';"
+    '  FILE_ATTRIBUTE_REPARSE_POINT = $0400;'
+    '  INVALID_FILE_ATTRIBUTES = $FFFFFFFF;'
 ) -join "`r`n"
 
 $probeTemplate = @'
@@ -121,6 +124,9 @@ var
   ProbeMsgBoxText: String;
   NetworkPage: TInputOptionWizardPage;
   CloudCandidatesIndex: Integer;
+
+function GetFileAttributesW(lpFileName: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 
 function GetDataDir(Param: String): String;
 begin

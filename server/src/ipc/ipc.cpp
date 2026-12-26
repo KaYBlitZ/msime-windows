@@ -279,16 +279,9 @@ HANDLE CreateNamedPipeInstance(const wchar_t *pipe_name, DWORD out_buffer_size, 
     const std::lock_guard<std::mutex> owned_names_guard(owned_names_mutex);
     const bool owns_name = std::find(owned_names.begin(), owned_names.end(), pipe_name) != owned_names.end();
 
-    HANDLE pipe = CreateNamedPipe(                                                  //
-        pipe_name,                                                                  //
-        PIPE_ACCESS_DUPLEX | (owns_name ? 0u : FILE_FLAG_FIRST_PIPE_INSTANCE),      //
-        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_UNLIMITED_INSTANCES, //
-        out_buffer_size,          //
-        in_buffer_size,           //
-        0,                        //
-        &sa                       //
-    );
+    HANDLE pipe = CreateNamedPipe(pipe_name, PIPE_ACCESS_DUPLEX | (owns_name ? 0u : FILE_FLAG_FIRST_PIPE_INSTANCE),
+                                  PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                  PIPE_UNLIMITED_INSTANCES, out_buffer_size, in_buffer_size, 0, &sa);
 
     if (pipe != INVALID_HANDLE_VALUE && !owns_name)
     {
@@ -441,8 +434,7 @@ HANDLE CreateAuxNamedPipeInstance()
 HANDLE CreateTsfDiagnosticNamedPipeInstance()
 {
     const std::wstring pipe_name = FanyImeIpc::BuildSessionPipeName(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE);
-    return CreateNamedPipeInstance(pipe_name.c_str(), 128,
-                                   static_cast<DWORD>(FANY_IME_TSF_DIAGNOSTIC_MAX_FRAME_BYTES));
+    return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_TSF_DIAGNOSTIC_MAX_FRAME_BYTES));
 }
 
 HANDLE CreateStatsNamedPipeInstance()
@@ -463,8 +455,7 @@ HANDLE CreateToTsfNamedPipeInstance()
 {
     const std::wstring pipe_name = FanyImeIpc::BuildSessionPipeName(FANY_IME_TO_TSF_NAMED_PIPE);
     return CreateNamedPipeInstance(
-        pipe_name.c_str(),
-        static_cast<DWORD>(sizeof(FanyImeNamedpipeDataToTsf) * FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY),
+        pipe_name.c_str(), static_cast<DWORD>(sizeof(FanyImeNamedpipeDataToTsf) * FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY),
         static_cast<DWORD>(sizeof(FanyImePipeHello)));
 }
 

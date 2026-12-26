@@ -290,9 +290,8 @@ bool GramDb::open(const std::filesystem::path &file)
     array_size_ = read_u32(view_ + kArraySizeOffset);
     const int32_t offset = static_cast<int32_t>(read_u32(view_ + kOffsetPtrOffset));
     const size_t array_offset = offset >= 0 ? kOffsetPtrOffset + static_cast<size_t>(offset) : view_bytes_ + 1;
-    // darts 单元 4 字节；镜像必须非空且完整落在映射内。
-    if (offset < 0 || array_offset > view_bytes_ || array_size_ == 0 ||
-        array_size_ > (view_bytes_ - array_offset) / 4)
+    // darts 单元 4 字节；镜像必须完整落在映射内。空表（array_size_ == 0）由 Darts 边界检查安全拦截。
+    if (offset < 0 || array_offset > view_bytes_ || array_size_ > (view_bytes_ - array_offset) / 4)
     {
         error_ = "double-array image out of bounds";
         return false;
@@ -304,6 +303,8 @@ bool GramDb::open(const std::filesystem::path &file)
 
 int GramDb::lookup(const char *context_encoded, const char *word_encoded, Match *results) const
 {
+    if (array_size_ == 0)
+        return 0;
     size_t node_pos = 0;
     size_t key_pos = 0;
     trie_.traverse(context_encoded, node_pos, key_pos);

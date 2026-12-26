@@ -81,9 +81,9 @@ bool LaunchViaDesktopShell(const wchar_t *file, const wchar_t *parameters)
     VariantInit(&empty);
     long hwnd = 0;
     IDispatch *desktop_dispatch = nullptr;
-    if (SUCCEEDED(shell_windows->FindWindowSW(&empty, &empty, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH,
-                                              &desktop_dispatch)) &&
-        desktop_dispatch)
+    const HRESULT found =
+        shell_windows->FindWindowSW(&empty, &empty, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH, &desktop_dispatch);
+    if (SUCCEEDED(found) && desktop_dispatch)
     {
         IServiceProvider *service_provider = nullptr;
         if (SUCCEEDED(desktop_dispatch->QueryInterface(IID_PPV_ARGS(&service_provider))) && service_provider)

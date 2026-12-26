@@ -228,15 +228,14 @@ void ApplyOwnerAccessAndMediumIntegrity(const std::wstring &path)
 {
     // 打开句柄时拒绝跟踪重解析点，避免通过目录联接或符号链接修改无关系统路径的 ACL。
     constexpr DWORD kOpenFlags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-    HANDLE handle = CreateFileW(path.c_str(), READ_CONTROL | WRITE_DAC | WRITE_OWNER,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                kOpenFlags, nullptr);
+    constexpr DWORD kShareFlags = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE handle = CreateFileW(path.c_str(), READ_CONTROL | WRITE_DAC | WRITE_OWNER, kShareFlags, nullptr,
+                                OPEN_EXISTING, kOpenFlags, nullptr);
     bool can_write_label = true;
     if (handle == INVALID_HANDLE_VALUE)
     {
         can_write_label = false;
-        handle = CreateFileW(path.c_str(), READ_CONTROL | WRITE_DAC,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, kOpenFlags,
+        handle = CreateFileW(path.c_str(), READ_CONTROL | WRITE_DAC, kShareFlags, nullptr, OPEN_EXISTING, kOpenFlags,
                              nullptr);
         if (handle == INVALID_HANDLE_VALUE)
         {

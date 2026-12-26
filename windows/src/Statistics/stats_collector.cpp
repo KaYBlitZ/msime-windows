@@ -65,12 +65,10 @@ bool VerifyStatsPipeServerIdentity(HANDLE pipe)
         }
         DWORD isAppContainer = 0;
         DWORD size = sizeof(isAppContainer);
-        const bool allowed =
-            GetTokenInformation(selfToken, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer), &size) !=
-                FALSE &&
-            isAppContainer != 0;
+        const BOOL read =
+            GetTokenInformation(selfToken, TokenIsAppContainer, &isAppContainer, sizeof(isAppContainer), &size);
         CloseHandle(selfToken);
-        return allowed;
+        return read != FALSE && isAppContainer != 0;
     }
 
     bool verified = false;

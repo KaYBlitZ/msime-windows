@@ -274,9 +274,9 @@ TEST_CASE(ipc_session_pipe_name_carries_the_decimal_session_suffix)
     REQUIRE_EQ(FanyImeBuildSessionPipeName(FANY_IME_AUX_NAMED_PIPE, 7),
                std::wstring(L"\\\\.\\pipe\\FanyImeAuxNamedPipe-7"));
     REQUIRE(FanyImeBuildSessionPipeName(nullptr, 1).empty());
-    REQUIRE_EQ(FanyImeIpc::BuildSessionPipeName(FANY_IME_NAMED_PIPE),
-               FanyImeBuildSessionPipeName(FANY_IME_NAMED_PIPE,
-                                           static_cast<uint32_t>(FanyImeIpc::CurrentPipeSessionId())));
+    const std::wstring expected =
+        FanyImeBuildSessionPipeName(FANY_IME_NAMED_PIPE, static_cast<uint32_t>(FanyImeIpc::CurrentPipeSessionId()));
+    REQUIRE_EQ(FanyImeIpc::BuildSessionPipeName(FANY_IME_NAMED_PIPE), expected);
 }
 
 TEST_CASE(stats_pipe_name_carries_the_decimal_session_suffix)
